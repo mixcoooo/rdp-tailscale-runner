@@ -1,0 +1,124 @@
+name: rdp
+
+on:
+  workflow_dispatch:
+    inputs:
+      tailscale_auth_key:
+        description: "Tailscale auth key (use a reusable + ephemeral key)"
+        required: true
+        type: string
+      rdp_password:
+        description: "Password for the local rdpuser account"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rdp-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  rdp:
+    name: Windows RDP over Tailscale
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      TS_AUTHKEY: ${{ github.event.inputs.tailscale_auth_key }}
+      RDP_PASSWORD: ${{ github.event.inputs.rdp_password }}
+    steps:
+      - name: Mask inputs
+        shell: pwsh
+        run: |
+          Write-Host "::add-mask::$env:TS_AUTHKEY"
+          Write-Host "::add-mask::$env:RDP_PASSWORD"
+
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'tailscale-setup.exe'
+          Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' `
+            -OutFile $installer -UseBasicParsing
+          Start-Process -FilePath $installer -ArgumentList '/quiet' -Wait
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          if (-not (Test-Path $ts)) { throw 'tailscale.exe not found after install' }
+          & $ts version
+
+      - name: Connect Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          & $ts up --authkey="$env:TS_AUTHKEY" --unattended --accept-dns=false `
+            --hostname="gh-rdp-${{ github.run_id }}"
+          if ($LASTEXITCODE -ne 0) { throw "tailscale up failed with exit code $LASTEXITCODE" }
+
+          $deadline = (Get-Date).AddSeconds(90)
+          do {
+            $state = (& $ts status --json | ConvertFrom-Json).BackendState
+            if ($state -eq 'Running') { break }
+            Start-Sleep -Seconds 3
+          } while ((Get-Date) -lt $deadline)
+          if ($state -ne 'Running') { throw "Tailscale did not reach Running (state: $state)" }
+          & $ts status --peers=false
+
+      - name: Enable Remote Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name 'fDenyTSConnections' -Value 0 -Type DWord
+          try {
+            Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          } catch {
+            netsh advfirewall firewall set rule group="Remote Desktop" new enable=Yes
+          }
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+          Get-Service TermService | Format-List Name, Status, StartType
+          (Get-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server').fDenyTSConnections
+
+      - name: Create RDP user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          if (Get-LocalUser -Name 'rdpuser' -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires $true
+          } else {
+            New-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires $true `
+              -Description 'Ephemeral RDP account'
+          }
+          $admins = Get-LocalGroup -SID 'S-1-5-32-544'
+          $account = Get-LocalUser -Name 'rdpuser'
+          if (-not (Get-LocalGroupMember -Group $admins -Member $account -ErrorAction SilentlyContinue)) {
+            Add-LocalGroupMember -Group $admins -Member $account
+          }
+          Get-LocalGroupMember -Group $admins | Select-Object Name, ObjectClass
+
+      - name: Show connection details
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          $ip = (& $ts ip -4 | Select-Object -First 1).Trim()
+          if (-not $ip) { throw 'No Tailscale IPv4 address assigned' }
+          "TAILSCALE_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Tailscale IP: $ip"
+          Write-Host "Username: rdpuser"
+          Write-Host "RDP endpoint: $ip:3389"
+
+      - name: Keep runner alive
+        shell: pwsh
+        timeout-minutes: 355
+        run: |
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          $deadline = (Get-Date).AddMinutes(350)
+          while ((Get-Date) -lt $deadline) {
+            $state = try { (& $ts status --json | ConvertFrom-Json).BackendState } catch { 'unknown' }
+            Write-Host ("[{0:u}] tailscale={1} rdp={2}:3389" -f (Get-Date), $state, $env:TAILSCALE_IP)
+            if ($state -ne 'Running') { Write-Host "::warning::Tailscale state is $state" }
+            Start-Sleep -Seconds 60
+          }
