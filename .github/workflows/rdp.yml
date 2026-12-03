@@ -2,15 +2,6 @@ name: rdp
 
 on:
   workflow_dispatch:
-    inputs:
-      tailscale_auth_key:
-        description: "Tailscale auth key (use a reusable + ephemeral key)"
-        required: true
-        type: string
-      rdp_password:
-        description: "Password for the local rdpuser account"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -25,14 +16,24 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
-      TS_AUTHKEY: ${{ github.event.inputs.tailscale_auth_key }}
-      RDP_PASSWORD: ${{ github.event.inputs.rdp_password }}
+      TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+      RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
     steps:
-      - name: Mask inputs
+      - name: Mask credentials
         shell: pwsh
         run: |
           Write-Host "::add-mask::$env:TS_AUTHKEY"
           Write-Host "::add-mask::$env:RDP_PASSWORD"
+
+      - name: Runner specs
+        shell: pwsh
+        run: |
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $ram = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+          Write-Host "CPU: $($cpu.Name.Trim())"
+          Write-Host "Cores: $($cpu.NumberOfCores) physical / $($cpu.NumberOfLogicalProcessors) logical"
+          Write-Host "RAM: $ram GB"
 
       - name: Install Tailscale
         shell: pwsh

@@ -1,0 +1,23 @@
+name: specs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report hardware
+        shell: pwsh
+        run: |
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $ram = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+          Write-Host "CPU: $($cpu.Name.Trim())"
+          Write-Host "Cores: $($cpu.NumberOfCores) physical / $($cpu.NumberOfLogicalProcessors) logical"
+          Write-Host "RAM: $ram GB"
+          Get-PSDrive C | Select-Object Used, Free
