@@ -86,9 +86,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
           if (Get-LocalUser -Name 'rdpuser' -ErrorAction SilentlyContinue) {
-            Set-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires $true
+            Set-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires
           } else {
-            New-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires $true `
+            New-LocalUser -Name 'rdpuser' -Password $secure -PasswordNeverExpires `
               -Description 'Ephemeral RDP account'
           }
           $admins = Get-LocalGroup -SID 'S-1-5-32-544'
